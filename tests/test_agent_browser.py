@@ -184,7 +184,10 @@ async def browser_agent(tmp_path, request):
         pytest.skip("Install Playwright Chromium to run browser integration tests")
     service = BrowserService(browser_executable=str(executable))
     agent = AgentBrowser(
-        service, data_dir=tmp_path, tool_level=getattr(request, "param", "full")
+        service,
+        data_dir=tmp_path,
+        tool_level=getattr(request, "param", "full"),
+        allow_private_network=True,
     )
     await service.initialize()
     agent.start()
@@ -660,7 +663,10 @@ async def test_explicit_login_state_save_and_restore_preserves_storage(
     await agent.execute(OWNER, "close")
     await agent.close()
     replacement = AgentBrowser(
-        agent.service, data_dir=agent.storage.data_dir, tool_level="standard"
+        agent.service,
+        data_dir=agent.storage.data_dir,
+        tool_level="standard",
+        allow_private_network=True,
     )
     try:
         await replacement.execute(OWNER, "state", operation="restore")
@@ -733,7 +739,11 @@ async def test_session_end_saves_once_and_new_session_restores_login(
     await agent.close()
     export.assert_awaited_once_with(indexed_db=True)
 
-    replacement = AgentBrowser(agent.service, data_dir=agent.storage.data_dir)
+    replacement = AgentBrowser(
+        agent.service,
+        data_dir=agent.storage.data_dir,
+        allow_private_network=True,
+    )
     try:
         await replacement.execute(OTHER, "open", url=site[0])
         other = replacement._sessions[OTHER]
