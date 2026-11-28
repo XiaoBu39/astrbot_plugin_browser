@@ -35,6 +35,7 @@ from .browser_advanced import (
 )
 from .browser_cdp import LocalCDP
 from .browser_errors import AgentBrowserError
+from .browser_security import NetworkGuard
 from .browser_storage import BrowserStorage
 from .browser_tools import TOOL_LEVELS, actions_for_level
 from .service import BrowserService, BrowserServiceError
@@ -179,6 +180,7 @@ class AgentBrowser:
         cdp_endpoint: str = "",
         cdp_user_data_dir: str = "",
         cdp_allow_existing_tabs: bool = False,
+        allow_private_network: bool = False,
     ) -> None:
         for key, value, lower, upper in (
             ("browser_use.max_sessions", max_sessions, 1, 16),
@@ -189,6 +191,12 @@ class AgentBrowser:
                 raise BrowserServiceError(f"{key} 必须是 {lower}～{upper} 的整数。")
         if type(headed_enabled) is not bool:
             raise BrowserServiceError("browser_use.headed_enabled 必须是布尔值。")
+        if type(allow_private_network) is not bool:
+            raise BrowserServiceError(
+                "browser_use.allow_private_network 必须是布尔值。"
+            )
+        self.allow_private_network = allow_private_network
+        self.network_guard = NetworkGuard(enabled=not allow_private_network)
         self.headed_enabled = headed_enabled
         self.cdp = LocalCDP(
             enabled=cdp_enabled,
@@ -449,6 +457,8 @@ class AgentBrowser:
         try:
             context.set_default_timeout(self.action_timeout * 1000)
             context.set_default_navigation_timeout(self.action_timeout * 1000)
+            if mode != "cdp":
+                session.interceptor.guard = self.network_guard
             await context.route("**/*", session.interceptor.route)
             if "network" in self.enabled_actions:
                 context.on("request", session.network.request)
@@ -785,6 +795,7 @@ class AgentBrowser:
                 "notices": session.notices[-5:],
                 "dialogs": session.dialogs[-10:],
                 "interception_errors": session.interceptor.errors[-5:],
+                "blocked_requests": session.interceptor.blocked[-5:],
                 "downloads": [
                     f.describe()
                     for f in self.storage.files.get(session.owner, {}).values()
@@ -1890,7 +1901,18 @@ class AgentBrowser:
                 session.active_tab = next(
                     key for key, item in session.tabs.items() if item is page
                 )
-            await page.goto(args["url"], wait_until="domcontentloaded")
+            try:
+                await page.goto(args["url"], wait_until="domcontentloaded")
+            except PlaywrightError as exc:
+                blocked = session.interceptor.blocked
+                if "ERR_BLOCKED_BY_CLIENT" in str(exc) and blocked:
+                    raise AgentBrowserError(
+                        "URL_BLOCKED",
+                        "已阻止访问内部网络地址："
+                        + blocked[-1]
+                        + "。如需访问内网，请在 BrowserUse 配置中开启 allow_private_network 并重载插件。",
+                    ) from exc
+                raise
             return await self._observe(session)
         if action == "dialog":
             return self._dialog(session, args)

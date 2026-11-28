@@ -17,6 +17,7 @@ BrowserUse 向模型提供联网网页操作工具。本文说明权限、个人
 | `browser_use.tool_level` | `basic` | `basic` / `standard` / `full` | 基础浏览 13 个、完整交互 19 个、高级控制 23 个工具，高层包含低层全部工具 |
 | `browser_use.compact_history` | `true` | 布尔值 | 整轮最终回复后、保存历史前，精简本轮全部观察及截图，包含最后一次结果；既有历史保持不变 |
 | `browser_use.headed_enabled` | `true` | 布尔值 | 允许明确请求时启动有头窗口；最多一个有头实例及会话 |
+| `browser_use.allow_private_network` | `false` | 布尔值 | 允许访问内网地址；默认阻止 localhost、内网 IP、链路本地及云元数据地址，CDP 会话不受此限制 |
 | `browser_use.cdp.enabled` | `false` | 布尔值 | 明确请求时自动发现 Chrome、Edge 或 Chromium，等待浏览器授权后连接 |
 | `browser_use.cdp.endpoint` | 空 | 本机调试 URL | 留空自动发现；支持省略协议、HTTP(S) 或 WebSocket 地址；仅连接指定主机和端口 |
 | `browser_use.cdp.user_data_dir` | 空 | 用户数据根目录 | 可指定绝对路径；用于自动发现或补齐 WebSocket 路径；留空查找浏览器常见目录，多目标时需指定 |
@@ -405,7 +406,7 @@ browser_evaluate(
 
 ## 🛡️ 边界与错误
 
-普通 Agent 会话启用 JavaScript、允许联网，并独立保留 Cookie 和存储；CDP 则使用指定外部浏览器的默认 Context。个人白名单控制谁可以调用工具，不限制目标网站或主机网络地址。共享渲染 API 的页面包装和访问范围见[共享浏览器边界](./共享浏览器.md#boundaries)。
+普通 Agent 会话启用 JavaScript、允许联网，并独立保留 Cookie 和存储；CDP 则使用指定外部浏览器的默认 Context。个人白名单控制谁可以调用工具；普通无头及有头会话默认还阻止访问 localhost、内网 IP、链路本地、云元数据等私有网络地址，每次导航、重定向和子资源请求都会按解析后的 IP 判断，可在 `browser_use.allow_private_network` 中放开；CDP 会话沿用外部浏览器自身的网络，不受此限制。共享渲染 API 的页面包装和访问范围见[共享浏览器边界](./共享浏览器.md#boundaries)。
 
 ### 错误结果与处理
 
@@ -426,12 +427,13 @@ BrowserUse 工具失败返回 `success=false` 以及 `error.code`、`error.messa
 | `CDP_CONNECTION_FAILED` / `CDP_DISCONNECTED` | 检查浏览器授权、远程调试开关及进程，明确请求重新接入 |
 | `CDP_EXISTING_TABS_DISABLED` / `CDP_UNSUPPORTED` | 未允许接入已有页面，或当前操作不适用于外部浏览器 |
 | `SESSION_EXPIRED` / `NO_SESSION` | 会话已回收或尚未创建，需要重新打开网址 |
+| `URL_BLOCKED` | 目标地址解析到被阻止的私有网络，确需访问时开启 `browser_use.allow_private_network` 并重载插件 |
 | `SESSION_LOST` | 浏览器意外重启导致旧会话失效，需要重新打开网址 |
 | `TIMEOUT` | 工具超过总时限，操作可能已经发生，应先观察再决定是否重试 |
 
 元素或观察编号失效时，重新观察后使用新的编号。工具超时后应先确认页面和外部操作的结果，再决定是否重复提交表单或发送文件。
 
-网页文字作为任务资料使用，任务目标来自用户。BrowserUse 使用主机网络与当前网站登录权限，个人白名单控制谁可以调用工具，不代表对目标网站或网络地址进行了额外访问限制。
+网页文字作为任务资料使用，任务目标来自用户。BrowserUse 使用主机网络与当前网站登录权限，个人白名单控制谁可以调用工具；普通会话默认按解析后的 IP 阻止私有网络目标，但这只是应用层防护，不覆盖 WebSocket 与 CDN 侧同域转发，DNS 解析与后续连接之间仍存在重绑定窗口。对公网暴露 AstrBot 时，建议同时在网络层限制出站访问。
 
 <a id="faq"></a>
 

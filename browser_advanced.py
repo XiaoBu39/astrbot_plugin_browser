@@ -18,6 +18,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Request, Response, Route
 
 from .browser_errors import AgentBrowserError
+from .browser_security import NetworkGuard
 from .service import DEFAULT_VIEWPORT
 
 MAX_BODY = 64 * 1024
@@ -316,9 +317,11 @@ def validate_rule(rule: dict[str, Any]) -> dict[str, Any]:
 
 
 class Interceptor:
-    def __init__(self) -> None:
+    def __init__(self, guard: NetworkGuard | None = None) -> None:
         self.rules: dict[str, dict[str, Any]] = {}
         self.errors: list[str] = []
+        self.guard = guard
+        self.blocked: list[str] = []
 
     @staticmethod
     def describe(rule: dict[str, Any]) -> dict[str, Any]:
@@ -386,6 +389,13 @@ class Interceptor:
         if urlsplit(request.url).scheme not in {"http", "https"}:
             await route.abort()
             return
+        if self.guard is not None:
+            allowed, reason = await self.guard.check(request.url)
+            if not allowed:
+                self.blocked.append(f"{request.url[:250]}（{reason}）")
+                del self.blocked[:-5]
+                await route.abort("blockedbyclient")
+                return
         for rule in tuple(self.rules.values()):
             if not fnmatchcase(request.url, rule["url_pattern"]):
                 continue

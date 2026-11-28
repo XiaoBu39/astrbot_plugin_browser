@@ -13,6 +13,7 @@ from astrbot_plugin_browser.browser_advanced import (
     validate_rule,
 )
 from astrbot_plugin_browser.browser_errors import AgentBrowserError
+from astrbot_plugin_browser.browser_security import NetworkGuard
 from astrbot_plugin_browser.browser_tools import TOOL_LEVELS
 from astrbot_plugin_browser.service import BrowserService
 
@@ -87,6 +88,35 @@ def test_interception_rejects_unsafe_protocols_invalid_fields_and_oversized_bodi
     with pytest.raises(AgentBrowserError) as error:
         validate_rule(rule)
     assert error.value.code == "INVALID_ARGUMENT"
+
+
+async def test_interceptor_network_guard_blocks_internal_targets():
+    interceptor = Interceptor(NetworkGuard())
+    route = Mock()
+    route.request = Mock(
+        url="http://127.0.0.1:6185/api", method="GET", resource_type="document"
+    )
+    route.abort = AsyncMock()
+    route.continue_ = AsyncMock()
+    await interceptor.route(route)
+    route.abort.assert_awaited_once_with("blockedbyclient")
+    route.continue_.assert_not_awaited()
+    assert interceptor.blocked
+    assert "127.0.0.1" in interceptor.blocked[0]
+
+
+async def test_interceptor_network_guard_allows_public_targets():
+    interceptor = Interceptor(NetworkGuard())
+    route = Mock()
+    route.request = Mock(
+        url="https://example.com/", method="GET", resource_type="document"
+    )
+    route.abort = AsyncMock()
+    route.continue_ = AsyncMock()
+    await interceptor.route(route)
+    route.continue_.assert_awaited_once()
+    route.abort.assert_not_awaited()
+    assert interceptor.blocked == []
 
 
 def test_interceptor_quota_removal_and_strict_arguments():

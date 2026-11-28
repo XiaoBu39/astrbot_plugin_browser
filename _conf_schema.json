@@ -92,6 +92,12 @@
         "default": true,
         "hint": "明确指定时允许启动有头浏览器窗口，显示在 AstrBot 所在主机的图形桌面；最多一个有头实例和一个有头会话，用完释放。无头浏览器和渲染始终保持原模式。"
       },
+      "allow_private_network": {
+        "description": "允许访问内网地址",
+        "type": "bool",
+        "default": false,
+        "hint": "默认阻止访问 localhost、内网 IP、链路本地及云元数据等地址，降低网页内容诱导访问内部服务的风险。开启后普通无头与有头会话不再限制目标主机；CDP 会话始终不限制。"
+      },
       "cdp": {
         "description": "本地浏览器控制（CDP）",
         "type": "object",

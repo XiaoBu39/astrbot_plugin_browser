@@ -74,6 +74,7 @@ class BrowserPlugin(Star):
             "idle_timeout",
             "action_timeout",
             "headed_enabled",
+            "allow_private_network",
             "cdp",
             "user_whitelist",
         }
@@ -88,6 +89,11 @@ class BrowserPlugin(Star):
         self.compact_history = browser_use.get("compact_history", True)
         if type(self.compact_history) is not bool:
             raise BrowserServiceError("browser_use.compact_history 必须是布尔值。")
+        self.allow_private_network = browser_use.get("allow_private_network", False)
+        if type(self.allow_private_network) is not bool:
+            raise BrowserServiceError(
+                "browser_use.allow_private_network 必须是布尔值。"
+            )
         self._history_boundaries: ContextVar[
             tuple[tuple[ContextWrapper, Message | None], ...]
         ] = ContextVar("browser_history_boundaries", default=())
@@ -138,6 +144,7 @@ class BrowserPlugin(Star):
             data_dir=StarTools.get_data_dir("astrbot_plugin_browser"),
             tool_level=browser_use.get("tool_level", "basic"),
             headed_enabled=browser_use.get("headed_enabled", True),
+            allow_private_network=self.allow_private_network,
             cdp_enabled=cdp.get("enabled", False),
             cdp_endpoint=cdp.get("endpoint", ""),
             cdp_user_data_dir=cdp.get("user_data_dir", ""),
