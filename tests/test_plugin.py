@@ -56,6 +56,8 @@ def test_plugin_owns_one_configured_service():
         {
             "browser": {
                 "browser_executable": "",
+                "viewport_width": 1600,
+                "viewport_height": 900,
                 "max_concurrent_sessions": 3,
                 "queue_timeout": 20,
                 "startup_timeout": 15,
@@ -66,6 +68,8 @@ def test_plugin_owns_one_configured_service():
     )
 
     assert plugin.render_enabled is True
+    assert plugin._service.viewport == {"width": 1600, "height": 900}
+    assert plugin.agent.viewport == {"width": 1600, "height": 900}
     assert plugin._service.max_concurrent_sessions == 3
     assert plugin._service.queue_timeout == 20
     assert plugin._service.startup_timeout == 15
@@ -153,6 +157,22 @@ def test_plugin_rejects_invalid_history_compaction_setting(value):
 
 
 @pytest.mark.parametrize(
+    "config",
+    [
+        {"browser": {"viewport_width": True, "viewport_height": 720}},
+        {"browser": {"viewport_width": 0, "viewport_height": 720}},
+        {"browser": {"viewport_width": 8192, "viewport_height": 8192}},
+    ],
+)
+def test_plugin_rejects_invalid_viewport_settings(config):
+    with pytest.raises(
+        BrowserServiceError,
+        match="browser.viewport_width / browser.viewport_height 配置有误",
+    ):
+        BrowserPlugin(SimpleNamespace(), config)
+
+
+@pytest.mark.parametrize(
     ("config", "error"),
     [
         ({"max_agent_sessions": 2}, "未知插件配置.*max_agent_sessions"),
@@ -200,6 +220,8 @@ def test_schema_loads_configuration_groups(tmp_path):
     assert config == {
         "browser": {
             "browser_executable": "",
+            "viewport_width": 1280,
+            "viewport_height": 720,
             "max_concurrent_sessions": 4,
             "queue_timeout": 30,
             "startup_timeout": 30,

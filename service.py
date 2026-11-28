@@ -25,6 +25,7 @@ from playwright.async_api import Error as PlaywrightError
 
 DEFAULT_VIEWPORT = {"width": 1280, "height": 720}
 MAX_HTML_BYTES = 48 * 1024 * 1024
+MAX_VIEWPORT_DIMENSION = 8192
 MAX_VIEWPORT_PIXELS = 16_777_216
 MAX_SCREENSHOT_PIXELS = 32_000_000
 MAX_TIMEOUT = 300
@@ -145,6 +146,7 @@ class BrowserService:
         startup_timeout: int = 30,
         idle_shutdown_enabled: bool = False,
         idle_shutdown_timeout: int = 1200,
+        viewport: dict[str, int] | None = None,
     ) -> None:
         if not isinstance(browser_executable, str):
             raise BrowserServiceError("browser_executable 必须是字符串。")
@@ -179,6 +181,7 @@ class BrowserService:
             or not 30 <= idle_shutdown_timeout <= 86400
         ):
             raise BrowserServiceError("idle_shutdown_timeout 必须是 30～86400 的整数。")
+        viewport = self._validate_viewport(viewport)
 
         self.browser_executable = browser_executable
         self.max_concurrent_sessions = max_concurrent_sessions
@@ -186,6 +189,7 @@ class BrowserService:
         self.startup_timeout = startup_timeout
         self.idle_shutdown_enabled = idle_shutdown_enabled
         self.idle_shutdown_timeout = idle_shutdown_timeout
+        self.viewport = viewport
         self._semaphore = asyncio.Semaphore(max_concurrent_sessions)
         self._lifecycle_lock = asyncio.Lock()
         self._headed_lock = asyncio.Lock()
@@ -521,20 +525,24 @@ class BrowserService:
                 self._touch_headless()
 
     @staticmethod
-    def _validate_viewport(viewport: dict[str, int] | None) -> dict[str, int]:
-        value = dict(DEFAULT_VIEWPORT) if viewport is None else viewport
+    def _validate_viewport(
+        viewport: dict[str, int] | None,
+        default: dict[str, int] | None = None,
+    ) -> dict[str, int]:
+        base = DEFAULT_VIEWPORT if default is None else default
+        value = dict(base) if viewport is None else viewport
         if not isinstance(value, dict) or set(value) != {"width", "height"}:
             raise BrowserServiceError("viewport 必须只包含 width 和 height。")
         width, height = value["width"], value["height"]
-        if (
-            type(width) is not int
-            or type(height) is not int
-            or not 1 <= width <= 8192
-            or not 1 <= height <= 8192
-            or width * height > MAX_VIEWPORT_PIXELS
-        ):
+        for label, size in (("宽度", width), ("高度", height)):
+            if type(size) is not int or not 1 <= size <= MAX_VIEWPORT_DIMENSION:
+                raise BrowserServiceError(
+                    f"viewport {label}必须是 1～{MAX_VIEWPORT_DIMENSION} 的整数（当前 {size!r}）。"
+                )
+        if width * height > MAX_VIEWPORT_PIXELS:
             raise BrowserServiceError(
-                f"viewport 尺寸无效；单个视口最多 {MAX_VIEWPORT_PIXELS} 像素。"
+                f"viewport 宽×高不能超过 {MAX_VIEWPORT_PIXELS} 像素"
+                f"（当前 {width}×{height}={width * height}）。"
             )
         return {"width": width, "height": height}
 
@@ -578,7 +586,7 @@ class BrowserService:
         Raises:
             BrowserServiceError: The service is unavailable or the queue is full.
         """
-        viewport = self._validate_viewport(viewport)
+        viewport = self._validate_viewport(viewport, self.viewport)
         timeout = self._validate_timeout(timeout)
         if type(javascript_enabled) is not bool:
             raise BrowserServiceError("javascript_enabled 必须是布尔值。")

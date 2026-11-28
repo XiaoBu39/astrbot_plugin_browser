@@ -180,7 +180,7 @@ Agent 使用 AstrBot 自身的工具调用循环决定下一步，插件负责�
 
 截图以图片内容进入模型上下文，不会自动发送到聊天中。需要使用支持图片输入的模型，并在 AstrBot 提供商配置的 `modalities` 中显式启用 `image`；未配置时返回 `VISION_UNAVAILABLE`，不会用图片路径代替模型可见的图片。
 
-截图使用当前视口，默认 1280×720，可以通过环境模拟工具调整；PNG 使用 CSS 像素，不随设备像素比放大。坐标点击、悬停和拖拽必须带上对应截图的 `observation_id`；检测到 DOM、滚动位置、网址、视口或视觉缩放发生变化时要求重新截图。移动端页面自动缩放时返回 `coordinate_click_available=false`，改用元素编号操作。Canvas 动画等不产生 DOM 变化的视觉更新无法被完整检测，操作动态界面时应及时重新截图。
+截图使用当前视口，默认取 `browser.viewport_width` × `browser.viewport_height`（`1280`×`720`），可以通过环境模拟工具调整；PNG 使用 CSS 像素，不随设备像素比放大。坐标点击、悬停和拖拽必须带上对应截图的 `observation_id`；检测到 DOM、滚动位置、网址、视口或视觉缩放发生变化时要求重新截图。移动端页面自动缩放时返回 `coordinate_click_available=false`，改用元素编号操作。Canvas 动画等不产生 DOM 变化的视觉更新无法被完整检测，操作动态界面时应及时重新截图。
 
 ### 提取与等待
 
@@ -368,7 +368,7 @@ browser_intercept(operation="remove", rule_id="rule_...")
 
 ### 设备和环境模拟
 
-`status` 返回当前环境；`set` **完整替换环境设置**，没有传入的字段使用默认值；`reset` 恢复默认桌面环境。例如：
+`status` 返回当前环境；`set` **完整替换环境设置**，没有传入的字段使用默认值（视口取 `browser.viewport_width` × `browser.viewport_height` 配置）；`reset` 恢复默认桌面环境。例如：
 
 ```python
 browser_emulate(operation="set", settings={

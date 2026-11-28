@@ -19,7 +19,7 @@ from mcp.types import CallToolResult, ImageContent, TextContent
 from .agent_browser import AgentBrowser, AgentBrowserError
 from .browser_history import compact_observations
 from .render_api import BrowserServiceAPI
-from .service import BrowserService, BrowserServiceError
+from .service import DEFAULT_VIEWPORT, BrowserService, BrowserServiceError
 
 
 class BrowserPlugin(Star):
@@ -40,6 +40,8 @@ class BrowserPlugin(Star):
             raise BrowserServiceError("browser 必须是配置对象。")
         unknown = set(browser) - {
             "browser_executable",
+            "viewport_width",
+            "viewport_height",
             "max_concurrent_sessions",
             "queue_timeout",
             "startup_timeout",
@@ -121,6 +123,17 @@ class BrowserPlugin(Star):
                 "browser_use.user_whitelist 必须是非空个人用户 ID 组成的字符串列表。"
             )
         self.user_whitelist = frozenset(user_id.strip() for user_id in user_whitelist)
+        try:
+            viewport = BrowserService._validate_viewport(
+                {
+                    "width": browser.get("viewport_width", DEFAULT_VIEWPORT["width"]),
+                    "height": browser.get("viewport_height", DEFAULT_VIEWPORT["height"]),
+                }
+            )
+        except BrowserServiceError as error:
+            raise BrowserServiceError(
+                f"browser.viewport_width / browser.viewport_height 配置有误：{error}"
+            ) from error
         self._service = BrowserService(
             browser_executable=browser.get("browser_executable", ""),
             max_concurrent_sessions=browser.get("max_concurrent_sessions", 4),
@@ -128,6 +141,7 @@ class BrowserPlugin(Star):
             startup_timeout=browser.get("startup_timeout", 30),
             idle_shutdown_enabled=browser.get("idle_shutdown_enabled", False),
             idle_shutdown_timeout=browser.get("idle_shutdown_timeout", 1200),
+            viewport=viewport,
         )
         self.service = BrowserServiceAPI(self._service, enabled=self.render_enabled)
         self.agent = AgentBrowser(

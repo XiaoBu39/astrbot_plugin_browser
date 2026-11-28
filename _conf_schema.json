@@ -10,6 +10,18 @@
         "default": "",
         "hint": "留空自动选择 Playwright Chromium 或本机 Chromium 系浏览器；找不到时会自动安装 Chromium。也可填写本机浏览器的绝对路径，不要加引号。配置的浏览器启动失败时不会自动切换。"
       },
+      "viewport_width": {
+        "description": "浏览器视口宽度（像素）",
+        "type": "int",
+        "default": 1280,
+        "hint": "允许 1～8192，且与高度乘积最多 16777216 像素。BrowserUse 与离线渲染的默认视口；会话内仍可用环境模拟临时调整。"
+      },
+      "viewport_height": {
+        "description": "浏览器视口高度（像素）",
+        "type": "int",
+        "default": 720,
+        "hint": "允许 1～8192，且与宽度乘积最多 16777216 像素。BrowserUse 与离线渲染的默认视口；会话内仍可用环境模拟临时调整。"
+      },
       "max_concurrent_sessions": {
         "description": "最大并发页面任务数",
         "type": "int",

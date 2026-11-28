@@ -418,7 +418,10 @@ class Interceptor:
         await route.continue_()
 
 
-def environment(settings: dict[str, Any]) -> dict[str, Any]:
+def environment(
+    settings: dict[str, Any],
+    default_viewport: dict[str, int] | None = None,
+) -> dict[str, Any]:
     json_size(settings, 16000)
     allowed = {
         "viewport",
@@ -435,7 +438,11 @@ def environment(settings: dict[str, Any]) -> dict[str, Any]:
     }
     if set(settings) - allowed:
         invalid("未知环境配置：" + ", ".join(sorted(set(settings) - allowed)))
-    options = {"viewport": dict(DEFAULT_VIEWPORT), "device_scale_factor": 1, **settings}
+    options = {
+        "viewport": dict(default_viewport or DEFAULT_VIEWPORT),
+        "device_scale_factor": 1,
+        **settings,
+    }
     viewport = options["viewport"]
     if (
         not isinstance(viewport, dict)

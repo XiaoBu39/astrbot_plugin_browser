@@ -202,6 +202,18 @@ async def test_one_browser_serves_isolated_sessions_and_closes_contexts(fake_run
     fake_runtime.playwright.stop.assert_awaited_once()
 
 
+async def test_configured_viewport_is_used_as_session_default(fake_runtime):
+    service = BrowserService(viewport={"width": 1600, "height": 900})
+    await service.initialize()
+
+    async with service.session():
+        pass
+
+    _, options = fake_runtime.browser.contexts_created[0]
+    assert options["viewport"] == {"width": 1600, "height": 900}
+    await service.close()
+
+
 async def test_session_blocks_requests_and_cleans_after_cancellation(fake_runtime):
     service = BrowserService()
     await service.initialize()
@@ -723,7 +735,11 @@ def test_invalid_idle_shutdown_configuration(settings):
 def test_invalid_viewports_and_limits_fail_before_startup():
     with pytest.raises(BrowserServiceError, match="viewport"):
         BrowserService._validate_viewport({"width": True, "height": 720})
-    with pytest.raises(BrowserServiceError, match="像素"):
+    with pytest.raises(BrowserServiceError, match="viewport 宽度必须是 1～8192 的整数"):
+        BrowserService._validate_viewport({"width": 8888, "height": 720})
+    with pytest.raises(BrowserServiceError, match="viewport 高度必须是 1～8192 的整数"):
+        BrowserService._validate_viewport({"width": 720, "height": 0})
+    with pytest.raises(BrowserServiceError, match="宽×高不能超过 16777216 像素"):
         BrowserService._validate_viewport({"width": 8192, "height": 8192})
     with pytest.raises(BrowserServiceError, match="max_concurrent_sessions"):
         BrowserService(max_concurrent_sessions=0)
