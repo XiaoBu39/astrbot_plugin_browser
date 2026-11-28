@@ -127,13 +127,21 @@ class BrowserPlugin(Star):
             viewport = BrowserService._validate_viewport(
                 {
                     "width": browser.get("viewport_width", DEFAULT_VIEWPORT["width"]),
-                    "height": browser.get("viewport_height", DEFAULT_VIEWPORT["height"]),
+                    "height": browser.get(
+                        "viewport_height", DEFAULT_VIEWPORT["height"]
+                    ),
                 }
             )
         except BrowserServiceError as error:
-            raise BrowserServiceError(
-                f"browser.viewport_width / browser.viewport_height 配置有误：{error}"
-            ) from error
+            # 配置非法时回退默认值而不是拒绝加载，否则 WebUI 无法改回配置。
+            self.logger.warning(
+                "browser.viewport_width / browser.viewport_height 配置无效，"
+                "已回退默认 %d×%d：%s",
+                DEFAULT_VIEWPORT["width"],
+                DEFAULT_VIEWPORT["height"],
+                error,
+            )
+            viewport = dict(DEFAULT_VIEWPORT)
         self._service = BrowserService(
             browser_executable=browser.get("browser_executable", ""),
             max_concurrent_sessions=browser.get("max_concurrent_sessions", 4),

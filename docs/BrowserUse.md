@@ -368,7 +368,7 @@ browser_intercept(operation="remove", rule_id="rule_...")
 
 ### 设备和环境模拟
 
-`status` 返回当前环境；`set` **完整替换环境设置**，没有传入的字段使用默认值（视口取 `browser.viewport_width` × `browser.viewport_height` 配置）；`reset` 恢复默认桌面环境。例如：
+`status` 返回当前环境；`set` **完整替换环境设置**，没有传入的字段使用默认值（视口取 `browser.viewport_width` × `browser.viewport_height` 配置，宽 `320`～`8192`、高 `240`～`8192`）；`reset` 恢复默认桌面环境。例如：
 
 ```python
 browser_emulate(operation="set", settings={

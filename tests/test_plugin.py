@@ -161,15 +161,15 @@ def test_plugin_rejects_invalid_history_compaction_setting(value):
     [
         {"browser": {"viewport_width": True, "viewport_height": 720}},
         {"browser": {"viewport_width": 0, "viewport_height": 720}},
+        {"browser": {"viewport_width": 319, "viewport_height": 720}},
+        {"browser": {"viewport_width": 1280, "viewport_height": 239}},
         {"browser": {"viewport_width": 8192, "viewport_height": 8192}},
     ],
 )
-def test_plugin_rejects_invalid_viewport_settings(config):
-    with pytest.raises(
-        BrowserServiceError,
-        match="browser.viewport_width / browser.viewport_height 配置有误",
-    ):
-        BrowserPlugin(SimpleNamespace(), config)
+def test_plugin_falls_back_to_default_viewport_on_invalid_settings(config):
+    plugin = BrowserPlugin(SimpleNamespace(), config)
+    assert plugin._service.viewport == {"width": 1280, "height": 720}
+    assert plugin.agent.viewport == {"width": 1280, "height": 720}
 
 
 @pytest.mark.parametrize(

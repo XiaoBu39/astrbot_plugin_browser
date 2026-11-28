@@ -18,7 +18,13 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Request, Response, Route
 
 from .browser_errors import AgentBrowserError
-from .service import DEFAULT_VIEWPORT
+from .service import (
+    DEFAULT_VIEWPORT,
+    MAX_VIEWPORT_DIMENSION,
+    MAX_VIEWPORT_PIXELS,
+    MIN_VIEWPORT_HEIGHT,
+    MIN_VIEWPORT_WIDTH,
+)
 
 MAX_BODY = 64 * 1024
 MAX_RECORDS = 200
@@ -444,14 +450,22 @@ def environment(
         **settings,
     }
     viewport = options["viewport"]
-    if (
-        not isinstance(viewport, dict)
-        or set(viewport) != {"width", "height"}
-        or any(type(v) is not int or not 1 <= v <= 8192 for v in viewport.values())
-        or viewport["width"] * viewport["height"] > 16_777_216
+    if not isinstance(viewport, dict) or set(viewport) != {"width", "height"}:
+        invalid("viewport 必须只包含 width 和 height。")
+    width, height = viewport["width"], viewport["height"]
+    for label, size, minimum in (
+        ("宽度", width, MIN_VIEWPORT_WIDTH),
+        ("高度", height, MIN_VIEWPORT_HEIGHT),
     ):
+        if type(size) is not int or not minimum <= size <= MAX_VIEWPORT_DIMENSION:
+            invalid(
+                f"viewport {label}必须是 {minimum}～{MAX_VIEWPORT_DIMENSION} 的整数"
+                f"（当前 {size!r}）。"
+            )
+    if width * height > MAX_VIEWPORT_PIXELS:
         invalid(
-            "viewport 必须包含 1～8192 的整数 width/height，面积最多 16777216 像素。"
+            f"viewport 宽×高不能超过 {MAX_VIEWPORT_PIXELS} 像素"
+            f"（当前 {width}×{height}={width * height}）。"
         )
     for key in ("device_scale_factor",):
         value = options[key]

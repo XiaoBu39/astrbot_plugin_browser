@@ -735,14 +735,29 @@ def test_invalid_idle_shutdown_configuration(settings):
 def test_invalid_viewports_and_limits_fail_before_startup():
     with pytest.raises(BrowserServiceError, match="viewport"):
         BrowserService._validate_viewport({"width": True, "height": 720})
-    with pytest.raises(BrowserServiceError, match="viewport 宽度必须是 1～8192 的整数"):
+    with pytest.raises(
+        BrowserServiceError, match="viewport 宽度必须是 320～8192 的整数"
+    ):
+        BrowserService._validate_viewport({"width": 319, "height": 720})
+    with pytest.raises(
+        BrowserServiceError, match="viewport 宽度必须是 320～8192 的整数"
+    ):
         BrowserService._validate_viewport({"width": 8888, "height": 720})
-    with pytest.raises(BrowserServiceError, match="viewport 高度必须是 1～8192 的整数"):
-        BrowserService._validate_viewport({"width": 720, "height": 0})
+    with pytest.raises(
+        BrowserServiceError, match="viewport 高度必须是 240～8192 的整数"
+    ):
+        BrowserService._validate_viewport({"width": 720, "height": 239})
     with pytest.raises(BrowserServiceError, match="宽×高不能超过 16777216 像素"):
         BrowserService._validate_viewport({"width": 8192, "height": 8192})
     with pytest.raises(BrowserServiceError, match="max_concurrent_sessions"):
         BrowserService(max_concurrent_sessions=0)
+
+
+def test_minimum_viewport_is_accepted():
+    assert BrowserService._validate_viewport({"width": 320, "height": 240}) == {
+        "width": 320,
+        "height": 240,
+    }
 
 
 async def test_device_scale_factor_is_included_in_viewport_limit(fake_runtime):
