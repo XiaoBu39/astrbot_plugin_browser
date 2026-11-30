@@ -35,7 +35,7 @@ from .browser_advanced import (
 )
 from .browser_cdp import LocalCDP
 from .browser_errors import AgentBrowserError
-from .browser_security import NetworkGuard
+from .browser_security import NetworkGuard, PageRequestGuard
 from .browser_storage import BrowserStorage
 from .browser_tools import TOOL_LEVELS, actions_for_level
 from .service import BrowserService, BrowserServiceError
@@ -128,6 +128,7 @@ class AgentSession:
     dialogs: list[dict[str, Any]] = field(default_factory=list)
     network: NetworkMonitor = field(default_factory=NetworkMonitor)
     interceptor: Interceptor = field(default_factory=Interceptor)
+    page_guard: PageRequestGuard | None = None
     environment: dict[str, Any] = field(default_factory=lambda: environment({}))
     owned_pages: set[Page] = field(default_factory=set)
     external_tabs: dict[str, Page] = field(default_factory=dict)
@@ -457,9 +458,11 @@ class AgentBrowser:
         try:
             context.set_default_timeout(self.action_timeout * 1000)
             context.set_default_navigation_timeout(self.action_timeout * 1000)
-            if mode != "cdp":
-                session.interceptor.guard = self.network_guard
             await context.route("**/*", session.interceptor.route)
+            if mode != "cdp" and self.network_guard.enabled:
+                session.page_guard = PageRequestGuard(self.network_guard)
+                session.interceptor.blocker = session.page_guard
+                await session.page_guard.attach_context(context)
             if "network" in self.enabled_actions:
                 context.on("request", session.network.request)
                 context.on("response", session.network.response)
@@ -697,9 +700,32 @@ class AgentBrowser:
             "download",
             lambda download: self._start_download(session, download),
         )
+        if session.page_guard is not None:
+
+            def navigated(frame: Any) -> None:
+                if frame.parent_frame is not None or page.is_closed():
+                    return
+                task = asyncio.create_task(
+                    self._close_blocked_landing(session, page, frame.url)
+                )
+                self._maintenance.add(task)
+
+                def finished(task: asyncio.Task[Any]) -> None:
+                    self._maintenance.discard(task)
+                    if not task.cancelled() and task.exception() is not None:
+                        logger.warning("Failed to verify a page landing address")
+
+                task.add_done_callback(finished)
+
+            self._listen(session, page, "framenavigated", navigated)
 
         def page_closed() -> None:
             session.tabs.pop(tab_id, None)
+            if session.active_tab == tab_id:
+                remaining = [
+                    key for key, tab in session.tabs.items() if not tab.is_closed()
+                ]
+                session.active_tab = remaining[0] if remaining else ""
             if session.mode in {"headed", "cdp"}:
                 self._schedule_external_close(session)
 
@@ -718,6 +744,55 @@ class AgentBrowser:
         return page
 
     @staticmethod
+    def _is_http_url(url: str) -> bool:
+        return url.lower().startswith(("http://", "https://"))
+
+    async def _require_guarded_page(self, session: AgentSession, page: Page) -> None:
+        """Refuse to read content once the page has landed on a blocked target."""
+        guard = session.page_guard
+        if guard is None or page.is_closed():
+            return
+        url = page.url
+        if not self._is_http_url(url):
+            return
+        try:
+            allowed, reason = await guard.check(url)
+        except Exception:
+            allowed, reason = False, "地址校验失败。"
+        if allowed:
+            return
+        guard.record(url, reason, page)
+        raise AgentBrowserError(
+            "URL_BLOCKED",
+            f"已阻止访问内部网络地址：{url[:250]}（{reason}）。"
+            "如需访问内网，请在 BrowserUse 配置中开启 allow_private_network 并重载插件。",
+        )
+
+    async def _close_blocked_landing(
+        self, session: AgentSession, page: Page, url: str
+    ) -> None:
+        """Close a page that finished navigating onto a blocked target.
+
+        The page-level Fetch guard cannot cover redirect chains that started
+        before it attached (popup first navigations), so the committed URL is
+        verified again and the page is dropped before any content can be read.
+        """
+        guard = session.page_guard
+        if guard is None or page.is_closed() or not self._is_http_url(url):
+            return
+        try:
+            allowed, reason = await guard.check(url)
+        except Exception:
+            allowed, reason = False, "地址校验失败。"
+        if allowed:
+            return
+        guard.record(url, reason, page)
+        session.notices.append(f"已阻止加载内网地址并关闭页面：{url[:200]}")
+        del session.notices[:-5]
+        with suppress(PlaywrightError):
+            await page.close()
+
+    @staticmethod
     def _check_observation(session: AgentSession, observation_id: str) -> None:
         if (
             not observation_id
@@ -731,6 +806,7 @@ class AgentBrowser:
     async def _observe(self, session: AgentSession) -> BrowserResult:
         await session.invalidate()
         page = self._page(session)
+        await self._require_guarded_page(session, page)
         frames: list[dict[str, Any]] = []
         total_text = 0
         total_elements = 0
@@ -795,7 +871,9 @@ class AgentBrowser:
                 "notices": session.notices[-5:],
                 "dialogs": session.dialogs[-10:],
                 "interception_errors": session.interceptor.errors[-5:],
-                "blocked_requests": session.interceptor.blocked[-5:],
+                "blocked_requests": (
+                    session.page_guard.blocked[-5:] if session.page_guard else []
+                ),
                 "downloads": [
                     f.describe()
                     for f in self.storage.files.get(session.owner, {}).values()
@@ -1429,6 +1507,7 @@ class AgentBrowser:
     async def _evaluate(
         self, session: AgentSession, page: Page, args: dict[str, Any]
     ) -> BrowserResult:
+        await self._require_guarded_page(session, page)
         self._check_observation(session, args.get("observation_id", ""))
         for snapshot in session.snapshots:
             if not await snapshot.evaluate(
@@ -1530,7 +1609,10 @@ class AgentBrowser:
                 await page.wait_for_url(value, wait_until="domcontentloaded")
         return await self._observe(session)
 
-    async def _extract(self, page: Page, args: dict[str, Any]) -> BrowserResult:
+    async def _extract(
+        self, session: AgentSession, page: Page, args: dict[str, Any]
+    ) -> BrowserResult:
+        await self._require_guarded_page(session, page)
         kind, selector = args.get("kind", "tables"), args.get("selector", "")
         limit, index = args.get("limit", 100), args.get("frame_index", 0)
         if (
@@ -1901,15 +1983,21 @@ class AgentBrowser:
                 session.active_tab = next(
                     key for key, item in session.tabs.items() if item is page
                 )
+            guard = session.page_guard
+            if guard is not None:
+                await guard.ensure_page(page)
+            blocks_seen = guard.blocked_count if guard is not None else 0
             try:
                 await page.goto(args["url"], wait_until="domcontentloaded")
             except PlaywrightError as exc:
-                blocked = session.interceptor.blocked
-                if "ERR_BLOCKED_BY_CLIENT" in str(exc) and blocked:
+                message = None
+                if guard is not None and "ERR_BLOCKED_BY_CLIENT" in str(exc):
+                    message = guard.block_message(page, blocks_seen)
+                if message is not None:
                     raise AgentBrowserError(
                         "URL_BLOCKED",
                         "已阻止访问内部网络地址："
-                        + blocked[-1]
+                        + message
                         + "。如需访问内网，请在 BrowserUse 配置中开启 allow_private_network 并重载插件。",
                     ) from exc
                 raise
@@ -1928,7 +2016,7 @@ class AgentBrowser:
         if action == "evaluate":
             return await self._evaluate(session, page, args)
         if action == "extract":
-            return await self._extract(page, args)
+            return await self._extract(session, page, args)
         if action in {"observe", "screenshot"}:
             result = await self._observe(session)
             if action == "screenshot":

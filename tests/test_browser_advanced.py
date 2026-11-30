@@ -13,7 +13,6 @@ from astrbot_plugin_browser.browser_advanced import (
     validate_rule,
 )
 from astrbot_plugin_browser.browser_errors import AgentBrowserError
-from astrbot_plugin_browser.browser_security import NetworkGuard
 from astrbot_plugin_browser.browser_tools import TOOL_LEVELS
 from astrbot_plugin_browser.service import BrowserService
 
@@ -90,35 +89,6 @@ def test_interception_rejects_unsafe_protocols_invalid_fields_and_oversized_bodi
     assert error.value.code == "INVALID_ARGUMENT"
 
 
-async def test_interceptor_network_guard_blocks_internal_targets():
-    interceptor = Interceptor(NetworkGuard())
-    route = Mock()
-    route.request = Mock(
-        url="http://127.0.0.1:6185/api", method="GET", resource_type="document"
-    )
-    route.abort = AsyncMock()
-    route.continue_ = AsyncMock()
-    await interceptor.route(route)
-    route.abort.assert_awaited_once_with("blockedbyclient")
-    route.continue_.assert_not_awaited()
-    assert interceptor.blocked
-    assert "127.0.0.1" in interceptor.blocked[0]
-
-
-async def test_interceptor_network_guard_allows_public_targets():
-    interceptor = Interceptor(NetworkGuard())
-    route = Mock()
-    route.request = Mock(
-        url="https://example.com/", method="GET", resource_type="document"
-    )
-    route.abort = AsyncMock()
-    route.continue_ = AsyncMock()
-    await interceptor.route(route)
-    route.continue_.assert_awaited_once()
-    route.abort.assert_not_awaited()
-    assert interceptor.blocked == []
-
-
 def test_interceptor_quota_removal_and_strict_arguments():
     interceptor = Interceptor()
     for index in range(20):
@@ -139,6 +109,98 @@ def test_interceptor_quota_removal_and_strict_arguments():
     with pytest.raises(AgentBrowserError) as error:
         interceptor.operate({"operation": "list", "rule": {"action": "abort"}})
     assert error.value.code == "INVALID_ARGUMENT"
+
+
+class FakeRoute:
+    def __init__(self, url, page=None):
+        self.request = SimpleNamespace(
+            url=url,
+            method="GET",
+            resource_type="document",
+            headers={},
+            post_data=None,
+            frame=SimpleNamespace(page=page),
+        )
+        self.calls = []
+
+    async def abort(self, error_code=None):
+        self.calls.append(("abort", error_code))
+
+    async def continue_(self, **changes):
+        self.calls.append(("continue", changes))
+
+    async def fulfill(self, **kwargs):
+        self.calls.append(("fulfill", kwargs))
+
+
+class FakeBlocker:
+    def __init__(self, allowed=True, error=None):
+        self.allowed = allowed
+        self.error = error
+        self.checked = []
+        self.recorded = []
+
+    async def check(self, url):
+        self.checked.append(url)
+        if self.error is not None:
+            raise self.error
+        return self.allowed, "已阻止访问内部地址 10.0.0.1。"
+
+    def record(self, url, reason, page=None):
+        self.recorded.append((url, reason))
+
+
+async def test_route_backstop_blocks_before_interception_rules():
+    interceptor = Interceptor()
+    interceptor.blocker = FakeBlocker(allowed=False)
+    interceptor.rules["r1"] = validate_rule(
+        {"url_pattern": "*", "action": "fulfill", "body": "<p>x</p>"}
+    )
+    route = FakeRoute("http://10.0.0.1/secret")
+    await interceptor.route(route)
+    assert route.calls == [("abort", "blockedbyclient")]
+    assert interceptor.blocker.recorded == [
+        ("http://10.0.0.1/secret", "已阻止访问内部地址 10.0.0.1。")
+    ]
+
+
+async def test_route_backstop_allows_requests_for_rule_processing():
+    interceptor = Interceptor()
+    interceptor.blocker = FakeBlocker(allowed=True)
+    interceptor.rules["r1"] = validate_rule(
+        {"url_pattern": "*", "action": "fulfill", "body": "<p>x</p>"}
+    )
+    route = FakeRoute("https://example.com/page")
+    await interceptor.route(route)
+    assert interceptor.blocker.checked == ["https://example.com/page"]
+    assert route.calls[0][0] == "fulfill"
+
+
+async def test_route_backstop_fails_closed_when_check_raises():
+    interceptor = Interceptor()
+    interceptor.blocker = FakeBlocker(error=RuntimeError("resolver exploded"))
+    route = FakeRoute("https://example.com/page")
+    await interceptor.route(route)
+    assert route.calls == [("abort", "blockedbyclient")]
+    assert interceptor.blocker.recorded[0][1] == "地址校验失败。"
+
+
+async def test_route_backstop_ignores_non_http_schemes():
+    interceptor = Interceptor()
+    interceptor.blocker = FakeBlocker(allowed=False)
+    route = FakeRoute("data:text/html,guarded")
+    await interceptor.route(route)
+    assert interceptor.blocker.checked == []
+    assert route.calls == [("abort", None)]
+
+
+async def test_route_backstop_aborts_unparseable_urls():
+    interceptor = Interceptor()
+    interceptor.blocker = FakeBlocker(allowed=False)
+    route = FakeRoute("http://[::1")
+    await interceptor.route(route)
+    assert interceptor.blocker.checked == []
+    assert route.calls == [("abort", None)]
 
 
 async def test_network_retention_is_bounded_and_old_ids_are_rejected():

@@ -7,7 +7,12 @@ import ipaddress
 import socket
 import time
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from urllib.parse import urlsplit
+
+from astrbot.api import logger
+from playwright.async_api import BrowserContext, CDPSession, Page
+from playwright.async_api import Error as PlaywrightError
 
 Resolver = Callable[[str], Awaitable[list[str]]]
 
@@ -171,3 +176,159 @@ class NetworkGuard:
         if len(self._cache) >= CACHE_LIMIT:
             self._cache.clear()
         self._cache[host] = (time.monotonic(), allowed, reason)
+
+
+class _PageLock:
+    """Per-page attach lock plus the number of coroutines using it."""
+
+    def __init__(self) -> None:
+        self.lock = asyncio.Lock()
+        self.users = 0
+
+
+class PageRequestGuard:
+    """Enforce NetworkGuard on every request of the guarded pages.
+
+    Playwright 的 context.route 不会拦截服务端重定向产生的后续请求，
+    因此主要防线是页面级 CDP Fetch：每个请求在发出前暂停并校验，
+    重定向目标同样会被拦下。CDP 会话要等页面 attach 后再异步建立，
+    新页面（尤其是弹窗）的首个请求可能抢在这之前，路由层校验作为兜底。
+    """
+
+    def __init__(self, guard: NetworkGuard) -> None:
+        self.guard = guard
+        self.blocked_count = 0
+        self._records: list[tuple[int, Page | None, str]] = []
+        self._latest: dict[Page | None, tuple[int, str]] = {}
+        self._sessions: dict[Page, CDPSession] = {}
+        self._locks: dict[Page, _PageLock] = {}
+
+    @property
+    def blocked(self) -> list[str]:
+        return [text for _, _, text in self._records]
+
+    async def attach_context(self, context: BrowserContext) -> None:
+        context.on("page", self.ensure_page)
+        for page in list(context.pages):
+            await self.ensure_page(page)
+
+    async def check(self, url: str) -> tuple[bool, str]:
+        return await self.guard.check(url)
+
+    def record(self, url: str, reason: str, page: Page | None = None) -> None:
+        self.blocked_count += 1
+        text = f"{url[:250]}（{reason}）"
+        self._records.append((self.blocked_count, page, text))
+        del self._records[:-5]
+        # Kept outside the display list so attribution survives its eviction.
+        self._latest[page] = (self.blocked_count, text)
+
+    def block_message(self, page: Page, after: int) -> str | None:
+        """Latest block recorded for page after the given sequence number."""
+        entry = self._latest.get(page)
+        if entry is None or entry[0] <= after:
+            return None
+        return entry[1]
+
+    async def ensure_page(self, page: Page) -> None:
+        # Count users so the entry is dropped only once nobody holds or awaits
+        # the lock; popping it earlier would let a new caller create a second
+        # lock while another caller still waits on the old one.
+        slot = self._locks.get(page)
+        if slot is None:
+            slot = self._locks[page] = _PageLock()
+        slot.users += 1
+        try:
+            async with slot.lock:
+                if page in self._sessions or page.is_closed():
+                    return
+                await self._enable(page)
+        finally:
+            slot.users -= 1
+            if not slot.users:
+                self._locks.pop(page, None)
+
+    async def _enable(self, page: Page) -> None:
+        try:
+            session = await page.context.new_cdp_session(page)
+        except PlaywrightError:
+            logger.warning("无法为页面启用网络访问守卫", exc_info=True)
+            return
+        self._sessions[page] = session
+
+        async def closed() -> None:
+            if self._sessions.get(page) is session:
+                self._sessions.pop(page, None)
+            self._latest.pop(page, None)
+            with suppress(PlaywrightError):
+                await session.detach()
+
+        async def discard() -> None:
+            page.remove_listener("close", closed)
+            if self._sessions.get(page) is session:
+                self._sessions.pop(page, None)
+            with suppress(PlaywrightError):
+                await session.detach()
+
+        page.on("close", closed)
+        session.on("Fetch.requestPaused", self._paused(session))
+        try:
+            await session.send(
+                "Fetch.enable",
+                {"patterns": [{"urlPattern": "*", "requestStage": "Request"}]},
+            )
+        except PlaywrightError:
+            await discard()
+            logger.warning("无法启用页面级请求拦截", exc_info=True)
+        except BaseException:
+            # e.g. the caller timed out: without cleanup the page would stay
+            # recorded as guarded even though Fetch may never have been enabled.
+            await discard()
+            raise
+
+    def _paused(self, session: CDPSession) -> Callable[[dict], Awaitable[None]]:
+        async def paused(params: dict) -> None:
+            await self.handle_request(session, params)
+
+        return paused
+
+    def _page_for(self, session: CDPSession) -> Page | None:
+        for page, current in self._sessions.items():
+            if current is session:
+                return page
+        return None
+
+    async def handle_request(self, session: CDPSession, params: dict) -> None:
+        request_id = params["requestId"]
+        url = params["request"]["url"]
+        allowed, reason = True, ""
+        try:
+            scheme = urlsplit(url).scheme.lower()
+        except ValueError:
+            # Unparseable targets must not stay paused forever.
+            allowed, reason = False, "无法解析网址。"
+        else:
+            if scheme in {"http", "https"}:
+                try:
+                    allowed, reason = await self.guard.check(url)
+                except Exception:
+                    logger.warning("网络访问守卫校验失败: %s", url, exc_info=True)
+                    allowed, reason = False, "地址校验失败。"
+        if allowed:
+            await self._reply(
+                session, "Fetch.continueRequest", {"requestId": request_id}
+            )
+            return
+        self.record(url, reason, self._page_for(session))
+        await self._reply(
+            session,
+            "Fetch.failRequest",
+            {"requestId": request_id, "errorReason": "BlockedByClient"},
+        )
+
+    @staticmethod
+    async def _reply(session: CDPSession, method: str, params: dict) -> None:
+        try:
+            await session.send(method, params)
+        except PlaywrightError:
+            pass

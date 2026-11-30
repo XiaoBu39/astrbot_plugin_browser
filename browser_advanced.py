@@ -11,15 +11,17 @@ from collections import OrderedDict
 from contextlib import suppress
 from dataclasses import dataclass
 from fnmatch import fnmatchcase
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from urllib.parse import urlsplit
 
 from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Request, Response, Route
 
 from .browser_errors import AgentBrowserError
-from .browser_security import NetworkGuard
 from .service import DEFAULT_VIEWPORT
+
+if TYPE_CHECKING:
+    from .browser_security import PageRequestGuard
 
 MAX_BODY = 64 * 1024
 MAX_RECORDS = 200
@@ -317,11 +319,10 @@ def validate_rule(rule: dict[str, Any]) -> dict[str, Any]:
 
 
 class Interceptor:
-    def __init__(self, guard: NetworkGuard | None = None) -> None:
+    def __init__(self) -> None:
         self.rules: dict[str, dict[str, Any]] = {}
         self.errors: list[str] = []
-        self.guard = guard
-        self.blocked: list[str] = []
+        self.blocker: PageRequestGuard | None = None
 
     @staticmethod
     def describe(rule: dict[str, Any]) -> dict[str, Any]:
@@ -386,14 +387,28 @@ class Interceptor:
 
     async def _route(self, route: Route) -> None:
         request = route.request
-        if urlsplit(request.url).scheme not in {"http", "https"}:
+        try:
+            scheme = urlsplit(request.url).scheme
+        except ValueError:
+            # Unparseable targets must not stay intercepted forever.
             await route.abort()
             return
-        if self.guard is not None:
-            allowed, reason = await self.guard.check(request.url)
+        if scheme not in {"http", "https"}:
+            await route.abort()
+            return
+        blocker = self.blocker
+        if blocker is not None:
+            try:
+                page = request.frame.page
+            except Exception:
+                page = None
+            allowed, reason = True, ""
+            try:
+                allowed, reason = await blocker.check(request.url)
+            except Exception:
+                allowed, reason = False, "地址校验失败。"
             if not allowed:
-                self.blocked.append(f"{request.url[:250]}（{reason}）")
-                del self.blocked[:-5]
+                blocker.record(request.url, reason, page)
                 await route.abort("blockedbyclient")
                 return
         for rule in tuple(self.rules.values()):

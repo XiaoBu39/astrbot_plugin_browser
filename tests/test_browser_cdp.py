@@ -720,6 +720,7 @@ async def cdp_agent(external_browser, tmp_path):
         cdp_user_data_dir=str(external_browser.profile),
         data_dir=tmp_path / "plugin",
         tool_level="full",
+        allow_private_network=True,
     )
     try:
         yield agent
