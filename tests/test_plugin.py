@@ -172,6 +172,15 @@ def test_plugin_falls_back_to_default_viewport_on_invalid_settings(config):
     assert plugin.agent.viewport == {"width": 1280, "height": 720}
 
 
+def test_plugin_accepts_configured_minimum_viewport():
+    plugin = BrowserPlugin(
+        SimpleNamespace(),
+        {"browser": {"viewport_width": 320, "viewport_height": 240}},
+    )
+    assert plugin._service.viewport == {"width": 320, "height": 240}
+    assert plugin.agent.viewport == {"width": 320, "height": 240}
+
+
 @pytest.mark.parametrize(
     ("config", "error"),
     [

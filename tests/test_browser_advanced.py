@@ -65,17 +65,10 @@ def test_environment_uses_configured_default_viewport():
     assert options["viewport"] == {"width": 1600, "height": 900}
 
 
-@pytest.mark.parametrize(
-    "viewport",
-    [
-        {"width": 319, "height": 720},
-        {"width": 1280, "height": 239},
-    ],
-)
-def test_environment_rejects_viewport_below_minimum(viewport):
-    with pytest.raises(AgentBrowserError) as error:
-        environment({"viewport": viewport})
-    assert error.value.code == "INVALID_ARGUMENT"
+def test_environment_allows_small_explicit_viewports():
+    options = environment({"viewport": {"width": 200, "height": 160}})
+
+    assert options["viewport"] == {"width": 200, "height": 160}
 
 
 @pytest.mark.parametrize(

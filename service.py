@@ -25,8 +25,8 @@ from playwright.async_api import Error as PlaywrightError
 
 DEFAULT_VIEWPORT = {"width": 1280, "height": 720}
 MAX_HTML_BYTES = 48 * 1024 * 1024
-MIN_VIEWPORT_WIDTH = 320
-MIN_VIEWPORT_HEIGHT = 240
+CONFIG_MIN_VIEWPORT_WIDTH = 320
+CONFIG_MIN_VIEWPORT_HEIGHT = 240
 MAX_VIEWPORT_DIMENSION = 8192
 MAX_VIEWPORT_PIXELS = 16_777_216
 MAX_SCREENSHOT_PIXELS = 32_000_000
@@ -530,19 +530,22 @@ class BrowserService:
     def _validate_viewport(
         viewport: dict[str, int] | None,
         default: dict[str, int] | None = None,
+        minimum: dict[str, int] | None = None,
     ) -> dict[str, int]:
         base = DEFAULT_VIEWPORT if default is None else default
         value = dict(base) if viewport is None else viewport
         if not isinstance(value, dict) or set(value) != {"width", "height"}:
             raise BrowserServiceError("viewport 必须只包含 width 和 height。")
         width, height = value["width"], value["height"]
-        for label, size, minimum in (
-            ("宽度", width, MIN_VIEWPORT_WIDTH),
-            ("高度", height, MIN_VIEWPORT_HEIGHT),
+        min_width = 1 if minimum is None else minimum["width"]
+        min_height = 1 if minimum is None else minimum["height"]
+        for label, size, lower in (
+            ("宽度", width, min_width),
+            ("高度", height, min_height),
         ):
-            if type(size) is not int or not minimum <= size <= MAX_VIEWPORT_DIMENSION:
+            if type(size) is not int or not lower <= size <= MAX_VIEWPORT_DIMENSION:
                 raise BrowserServiceError(
-                    f"viewport {label}必须是 {minimum}～{MAX_VIEWPORT_DIMENSION} 的整数"
+                    f"viewport {label}必须是 {lower}～{MAX_VIEWPORT_DIMENSION} 的整数"
                     f"（当前 {size!r}）。"
                 )
         if width * height > MAX_VIEWPORT_PIXELS:
