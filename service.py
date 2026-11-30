@@ -530,15 +530,14 @@ class BrowserService:
     def _validate_viewport(
         viewport: dict[str, int] | None,
         default: dict[str, int] | None = None,
-        minimum: dict[str, int] | None = None,
+        minimum: tuple[int, int] | None = None,
     ) -> dict[str, int]:
         base = DEFAULT_VIEWPORT if default is None else default
         value = dict(base) if viewport is None else viewport
         if not isinstance(value, dict) or set(value) != {"width", "height"}:
             raise BrowserServiceError("viewport 必须只包含 width 和 height。")
         width, height = value["width"], value["height"]
-        min_width = 1 if minimum is None else minimum["width"]
-        min_height = 1 if minimum is None else minimum["height"]
+        min_width, min_height = (1, 1) if minimum is None else minimum
         for label, size, lower in (
             ("宽度", width, min_width),
             ("高度", height, min_height),

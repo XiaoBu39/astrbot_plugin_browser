@@ -137,10 +137,7 @@ class BrowserPlugin(Star):
                         "viewport_height", DEFAULT_VIEWPORT["height"]
                     ),
                 },
-                minimum={
-                    "width": CONFIG_MIN_VIEWPORT_WIDTH,
-                    "height": CONFIG_MIN_VIEWPORT_HEIGHT,
-                },
+                minimum=(CONFIG_MIN_VIEWPORT_WIDTH, CONFIG_MIN_VIEWPORT_HEIGHT),
             )
         except BrowserServiceError as error:
             # 配置非法时回退默认值而不是拒绝加载，否则 WebUI 无法改回配置。

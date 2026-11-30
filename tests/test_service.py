@@ -760,20 +760,27 @@ def test_configured_minimum_viewport_is_enforced_only_when_requested():
     with pytest.raises(BrowserServiceError, match="viewport 宽度必须是 320～8192"):
         BrowserService._validate_viewport(
             {"width": 319, "height": 720},
-            minimum={"width": 320, "height": 240},
+            minimum=(320, 240),
         )
     with pytest.raises(BrowserServiceError, match="viewport 高度必须是 240～8192"):
         BrowserService._validate_viewport(
             {"width": 720, "height": 239},
-            minimum={"width": 320, "height": 240},
+            minimum=(320, 240),
         )
 
 
 def test_configured_minimum_viewport_accepts_boundary():
     assert BrowserService._validate_viewport(
         {"width": 320, "height": 240},
-        minimum={"width": 320, "height": 240},
+        minimum=(320, 240),
     ) == {"width": 320, "height": 240}
+
+
+def test_malformed_minimum_fails_loudly():
+    with pytest.raises(ValueError):
+        BrowserService._validate_viewport(
+            {"width": 1280, "height": 720}, minimum=(320,)
+        )
 
 
 async def test_device_scale_factor_is_included_in_viewport_limit(fake_runtime):
