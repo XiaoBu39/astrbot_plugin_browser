@@ -21,6 +21,9 @@ coverage.xml
 .coverage
 htmlcov/
 
+# Local scratch files (test deps, logs)
+.tmp/
+
 # Build and packaging output
 build/
 dist/
