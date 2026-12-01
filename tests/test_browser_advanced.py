@@ -59,6 +59,18 @@ def test_environment_rejects_invalid_and_unknown_settings(settings):
     assert error.value.code == "INVALID_ARGUMENT"
 
 
+def test_environment_uses_configured_default_viewport():
+    options = environment({}, {"width": 1600, "height": 900})
+
+    assert options["viewport"] == {"width": 1600, "height": 900}
+
+
+def test_environment_allows_small_explicit_viewports():
+    options = environment({"viewport": {"width": 200, "height": 160}})
+
+    assert options["viewport"] == {"width": 200, "height": 160}
+
+
 @pytest.mark.parametrize(
     "rule",
     [

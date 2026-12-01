@@ -18,7 +18,7 @@ from playwright.async_api import Error as PlaywrightError
 from playwright.async_api import Request, Response, Route
 
 from .browser_errors import AgentBrowserError
-from .service import DEFAULT_VIEWPORT
+from .service import DEFAULT_VIEWPORT, MAX_VIEWPORT_DIMENSION, MAX_VIEWPORT_PIXELS
 
 MAX_BODY = 64 * 1024
 MAX_RECORDS = 200
@@ -418,7 +418,10 @@ class Interceptor:
         await route.continue_()
 
 
-def environment(settings: dict[str, Any]) -> dict[str, Any]:
+def environment(
+    settings: dict[str, Any],
+    default_viewport: dict[str, int] | None = None,
+) -> dict[str, Any]:
     json_size(settings, 16000)
     allowed = {
         "viewport",
@@ -435,16 +438,25 @@ def environment(settings: dict[str, Any]) -> dict[str, Any]:
     }
     if set(settings) - allowed:
         invalid("未知环境配置：" + ", ".join(sorted(set(settings) - allowed)))
-    options = {"viewport": dict(DEFAULT_VIEWPORT), "device_scale_factor": 1, **settings}
+    options = {
+        "viewport": dict(default_viewport or DEFAULT_VIEWPORT),
+        "device_scale_factor": 1,
+        **settings,
+    }
     viewport = options["viewport"]
-    if (
-        not isinstance(viewport, dict)
-        or set(viewport) != {"width", "height"}
-        or any(type(v) is not int or not 1 <= v <= 8192 for v in viewport.values())
-        or viewport["width"] * viewport["height"] > 16_777_216
-    ):
+    if not isinstance(viewport, dict) or set(viewport) != {"width", "height"}:
+        invalid("viewport 必须只包含 width 和 height。")
+    width, height = viewport["width"], viewport["height"]
+    for label, size in (("宽度", width), ("高度", height)):
+        if type(size) is not int or not 1 <= size <= MAX_VIEWPORT_DIMENSION:
+            invalid(
+                f"viewport {label}必须是 1～{MAX_VIEWPORT_DIMENSION} 的整数"
+                f"（当前 {size!r}）。"
+            )
+    if width * height > MAX_VIEWPORT_PIXELS:
         invalid(
-            "viewport 必须包含 1～8192 的整数 width/height，面积最多 16777216 像素。"
+            f"viewport 宽×高不能超过 {MAX_VIEWPORT_PIXELS} 像素"
+            f"（当前 {width}×{height}={width * height}）。"
         )
     for key in ("device_scale_factor",):
         value = options[key]

@@ -197,6 +197,7 @@ class AgentBrowser:
             allow_existing_tabs=cdp_allow_existing_tabs,
         )
         self.service = service
+        self.viewport = service.viewport
         self.max_sessions = max_sessions
         self.idle_timeout = idle_timeout
         self.action_timeout = action_timeout
@@ -436,7 +437,7 @@ class AgentBrowser:
         *,
         mode: str = "headless",
     ) -> AgentSession:
-        options = environment({}) if options is None else options
+        options = environment({}, self.viewport) if options is None else options
         context = await browser.new_context(
             **options,
             java_script_enabled=True,
@@ -1161,7 +1162,9 @@ class AgentBrowser:
                     "operation 为 status/set/reset，settings 仅用于 set。",
                 )
             if operation in {"set", "reset"}:
-                options = environment(settings if operation == "set" else {})
+                options = environment(
+                    settings if operation == "set" else {}, self.viewport
+                )
                 async with self._operation(mode) as browser:
                     return await self._replace_session(owner, browser, options=options)
         if action == "download":
