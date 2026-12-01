@@ -156,6 +156,26 @@ def test_plugin_rejects_invalid_history_compaction_setting(value):
         BrowserPlugin(SimpleNamespace(), {"browser_use": {"compact_history": value}})
 
 
+def test_plugin_reads_allow_private_network_setting():
+    default_plugin = BrowserPlugin(SimpleNamespace(), {})
+    assert default_plugin.agent.allow_private_network is False
+    assert default_plugin.agent.network_guard.enabled is True
+
+    plugin = BrowserPlugin(
+        SimpleNamespace(), {"browser_use": {"allow_private_network": True}}
+    )
+    assert plugin.agent.allow_private_network is True
+    assert plugin.agent.network_guard.enabled is False
+
+
+@pytest.mark.parametrize("value", [None, 0, 1, "false", []])
+def test_plugin_rejects_invalid_allow_private_network_setting(value):
+    with pytest.raises(BrowserServiceError, match="allow_private_network 必须是布尔值"):
+        BrowserPlugin(
+            SimpleNamespace(), {"browser_use": {"allow_private_network": value}}
+        )
+
+
 @pytest.mark.parametrize(
     "config",
     [
@@ -242,6 +262,7 @@ def test_schema_loads_configuration_groups(tmp_path):
             "enabled": True,
             "compact_history": True,
             "headed_enabled": True,
+            "allow_private_network": False,
             "cdp": {
                 "enabled": False,
                 "endpoint": "",

@@ -184,7 +184,10 @@ async def browser_agent(tmp_path, request):
         pytest.skip("Install Playwright Chromium to run browser integration tests")
     service = BrowserService(browser_executable=str(executable))
     agent = AgentBrowser(
-        service, data_dir=tmp_path, tool_level=getattr(request, "param", "full")
+        service,
+        data_dir=tmp_path,
+        tool_level=getattr(request, "param", "full"),
+        allow_private_network=True,
     )
     await service.initialize()
     agent.start()
@@ -199,6 +202,293 @@ async def browser_agent(tmp_path, request):
 async def mouse_page(browser_agent, site):
     await browser_agent.execute(OWNER, "open", url=site[0] + "/mouse")
     return browser_agent._sessions[OWNER].tabs["tab_1"]
+
+
+async def test_redirect_to_internal_address_never_reaches_target(
+    browser_agent, tmp_path, monkeypatch
+):
+    import ipaddress
+
+    from astrbot_plugin_browser import browser_security
+
+    original_check = browser_security.NetworkGuard._check_address
+
+    def allow_loopback_only(self, address, label):
+        if isinstance(address, ipaddress.IPv4Address) and str(address) == "127.0.0.1":
+            return True, ""
+        return original_check(self, address, label)
+
+    monkeypatch.setattr(
+        browser_security.NetworkGuard, "_check_address", allow_loopback_only
+    )
+    internal_hits: list[bytes] = []
+
+    async def internal(reader, writer):
+        try:
+            internal_hits.append(await reader.readuntil(b"\r\n\r\n"))
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n"
+                b"secret"
+            )
+            await writer.drain()
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            with suppress(ConnectionError):
+                await writer.wait_closed()
+
+    internal_server = await asyncio.start_server(internal, "::1", 0)
+    internal_url = f"http://[::1]:{internal_server.sockets[0].getsockname()[1]}/secret"
+
+    async def redirector(reader, writer):
+        try:
+            request = await reader.readuntil(b"\r\n\r\n")
+            path = request.split(b"\r\n", 1)[0]
+            if b"/popup" in path:
+                body = (
+                    f'<title>popup</title><a href="{internal_url}" target="_blank">'
+                    "打开</a>"
+                ).encode()
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\n"
+                    b"Content-Length: "
+                    + str(len(body)).encode()
+                    + b"\r\nConnection: close\r\n\r\n"
+                    + body
+                )
+            elif b"/abort" in path:
+                body = b"<title>abort</title>"
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: "
+                    + str(len(body)).encode()
+                    + b"\r\nConnection: close\r\n\r\n"
+                    + body
+                )
+            else:
+                writer.write(
+                    b"HTTP/1.1 302 Found\r\nLocation: "
+                    + internal_url.encode()
+                    + b"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                )
+            await writer.drain()
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            with suppress(ConnectionError):
+                await writer.wait_closed()
+
+    redirect_server = await asyncio.start_server(redirector, "127.0.0.1", 0)
+    origin = f"http://127.0.0.1:{redirect_server.sockets[0].getsockname()[1]}"
+    start_url = origin + "/start"
+    guarded = AgentBrowser(
+        browser_agent.service, data_dir=tmp_path / "guarded", tool_level="full"
+    )
+    guarded.start()
+    permitted = AgentBrowser(
+        browser_agent.service,
+        data_dir=tmp_path / "permitted",
+        allow_private_network=True,
+    )
+    permitted.start()
+    try:
+        with pytest.raises(AgentBrowserError) as error:
+            await guarded.execute(("test:redirect", "alice"), "open", url=start_url)
+        assert error.value.code == "URL_BLOCKED"
+        assert "::1" in str(error.value)
+        assert internal_hits == []
+        # A popup whose first navigation targets the internal address is also stopped:
+        # the route backstop covers the window before the page-level CDP guard attaches.
+        await guarded.execute(
+            ("test:redirect", "alice"),
+            "open",
+            url=origin + "/popup",
+            new_tab=True,
+        )
+        session = guarded._sessions[("test:redirect", "alice")]
+        page = guarded._page(session)
+        async with page.expect_popup() as popup_info:
+            await page.locator("a").click()
+        popup = await popup_info.value
+        await asyncio.sleep(1)
+        assert not popup.url.startswith("http://[::1]")
+        assert internal_hits == []
+        await popup.close()
+        # An interception rule abort must not be reported as private-network blocking.
+        await guarded.execute(
+            ("test:redirect", "alice"),
+            "intercept",
+            operation="add",
+            rule={"url_pattern": "*/abort", "action": "abort"},
+        )
+        with pytest.raises(AgentBrowserError) as aborted:
+            await guarded.execute(
+                ("test:redirect", "alice"), "open", url=origin + "/abort"
+            )
+        assert aborted.value.code == "BROWSER_ERROR"
+        # Same redirect, only the configuration switch differs.
+        result = await permitted.execute(
+            ("test:redirect", "bob"), "open", url=start_url
+        )
+        assert permitted._sessions[("test:redirect", "bob")].page_guard is None
+        assert result.data["url"] == internal_url
+        assert len(internal_hits) == 1
+    finally:
+        await guarded.close()
+        await permitted.close()
+        redirect_server.close()
+        internal_server.close()
+        await redirect_server.wait_closed()
+        await internal_server.wait_closed()
+
+
+class _FakeGuard:
+    def __init__(self, allowed, reason=""):
+        self.allowed = allowed
+        self.reason = reason
+        self.records = []
+
+    async def check(self, url):
+        return self.allowed, self.reason
+
+    def record(self, url, reason, page=None):
+        self.records.append((url, reason, page))
+
+
+class _FakeGuardedPage:
+    def __init__(self, url):
+        self.url = url
+        self.closed = False
+        self.listeners = {}
+
+    def is_closed(self):
+        return self.closed
+
+    async def close(self):
+        self.closed = True
+
+    def on(self, event, handler):
+        self.listeners[event] = handler
+
+    def remove_listener(self, event, handler):
+        if self.listeners.get(event) is handler:
+            del self.listeners[event]
+
+
+async def test_landing_check_closes_pages_that_settle_on_blocked_targets(tmp_path):
+    agent = AgentBrowser(object(), data_dir=tmp_path)
+    guard = _FakeGuard(False, "已阻止访问内部地址 10.0.0.1。")
+    session = SimpleNamespace(page_guard=guard, notices=[])
+    page = _FakeGuardedPage("http://10.0.0.1/admin")
+    await agent._close_blocked_landing(session, page, page.url)
+    assert page.closed
+    assert session.notices == ["已阻止加载内网地址并关闭页面：http://10.0.0.1/admin"]
+    assert guard.records == [("http://10.0.0.1/admin", guard.reason, page)]
+
+
+async def test_landing_check_keeps_public_and_non_http_pages(tmp_path):
+    agent = AgentBrowser(object(), data_dir=tmp_path)
+    session = SimpleNamespace(page_guard=_FakeGuard(True), notices=[])
+    public = _FakeGuardedPage("https://example.com/")
+    blank = _FakeGuardedPage("about:blank")
+    await agent._close_blocked_landing(session, public, public.url)
+    await agent._close_blocked_landing(session, blank, blank.url)
+    assert not public.closed
+    assert not blank.closed
+    assert session.notices == []
+
+
+async def test_closing_the_active_tab_switches_to_a_remaining_tab(tmp_path):
+    agent = AgentBrowser(object(), data_dir=tmp_path)
+    session = SimpleNamespace(
+        tabs={}, active_tab="", next_tab=0, notices=[], mode="headless", page_guard=None
+    )
+    first = _FakeGuardedPage("https://example.com/")
+    second = _FakeGuardedPage("https://example.org/")
+    agent._register_page(session, first)
+    agent._register_page(session, second)
+    assert session.active_tab == "tab_1"
+    first.closed = True
+    first.listeners["close"]()
+    assert session.tabs == {"tab_2": second}
+    assert session.active_tab == "tab_2"
+    second.closed = True
+    second.listeners["close"]()
+    assert session.active_tab == ""
+
+
+async def test_read_gate_refuses_pages_that_landed_on_blocked_targets(tmp_path):
+    agent = AgentBrowser(object(), data_dir=tmp_path)
+    session = SimpleNamespace(page_guard=_FakeGuard(False, "已阻止访问内部地址 ::1。"))
+    page = _FakeGuardedPage("http://[::1]:8080/secret")
+    with pytest.raises(AgentBrowserError) as error:
+        await agent._require_guarded_page(session, page)
+    assert error.value.code == "URL_BLOCKED"
+    assert "::1" in str(error.value)
+    unguarded = SimpleNamespace(page_guard=None)
+    await agent._require_guarded_page(unguarded, page)
+
+
+async def test_guarded_reads_refuse_pages_that_landed_internally(
+    browser_agent, tmp_path, monkeypatch
+):
+    import ipaddress
+
+    from astrbot_plugin_browser import browser_security
+
+    original_check = browser_security.NetworkGuard._check_address
+
+    def allow_loopback_only(self, address, label):
+        if isinstance(address, ipaddress.IPv4Address) and str(address) == "127.0.0.1":
+            return True, ""
+        return original_check(self, address, label)
+
+    monkeypatch.setattr(
+        browser_security.NetworkGuard, "_check_address", allow_loopback_only
+    )
+
+    async def internal(reader, writer):
+        try:
+            await reader.readuntil(b"\r\n\r\n")
+            writer.write(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 6\r\nConnection: close\r\n\r\n"
+                b"secret"
+            )
+            await writer.drain()
+        except (ConnectionError, asyncio.IncompleteReadError):
+            pass
+        finally:
+            writer.close()
+            with suppress(ConnectionError):
+                await writer.wait_closed()
+
+    server = await asyncio.start_server(internal, "127.0.0.1", 0)
+    internal_url = f"http://127.0.0.1:{server.sockets[0].getsockname()[1]}/secret"
+    guarded = AgentBrowser(
+        browser_agent.service, data_dir=tmp_path / "guarded", tool_level="full"
+    )
+    guarded.start()
+    owner = ("test:landing", "alice")
+    try:
+        result = await guarded.execute(owner, "open", url=internal_url)
+        observation_id = result.data["observation_id"]
+        monkeypatch.setattr(
+            browser_security.NetworkGuard, "_check_address", original_check
+        )
+        for action, kwargs in (
+            ("observe", {}),
+            ("extract", {"kind": "text"}),
+            ("evaluate", {"observation_id": observation_id, "expression": "1"}),
+        ):
+            with pytest.raises(AgentBrowserError) as error:
+                await guarded.execute(owner, action, **kwargs)
+            assert error.value.code == "URL_BLOCKED"
+            assert "127.0.0.1" in str(error.value)
+    finally:
+        await guarded.close()
+        server.close()
+        await server.wait_closed()
 
 
 async def test_idle_shutdown_protects_agent_context_and_restores_login_after_render_wake(
@@ -660,7 +950,10 @@ async def test_explicit_login_state_save_and_restore_preserves_storage(
     await agent.execute(OWNER, "close")
     await agent.close()
     replacement = AgentBrowser(
-        agent.service, data_dir=agent.storage.data_dir, tool_level="standard"
+        agent.service,
+        data_dir=agent.storage.data_dir,
+        tool_level="standard",
+        allow_private_network=True,
     )
     try:
         await replacement.execute(OWNER, "state", operation="restore")
@@ -733,7 +1026,11 @@ async def test_session_end_saves_once_and_new_session_restores_login(
     await agent.close()
     export.assert_awaited_once_with(indexed_db=True)
 
-    replacement = AgentBrowser(agent.service, data_dir=agent.storage.data_dir)
+    replacement = AgentBrowser(
+        agent.service,
+        data_dir=agent.storage.data_dir,
+        allow_private_network=True,
+    )
     try:
         await replacement.execute(OTHER, "open", url=site[0])
         other = replacement._sessions[OTHER]
